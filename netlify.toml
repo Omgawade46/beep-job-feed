@@ -1,0 +1,5 @@
+# Netlify serves files only. Copy the feed into the published folder
+# so the page can filter it in the browser.
+[build]
+  command = "cp data/jobs.json static/jobs.json"
+  publish = "static"

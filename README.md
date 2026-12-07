@@ -11,3 +11,5 @@ uvicorn app:app --reload
 ```
 
 Open http://127.0.0.1:8000 for the fresher feed. The API is `GET /jobs?city=Pune&q=analyst`.
+
+Netlify publishes the `static` folder. `netlify.toml` copies `data/jobs.json` there, and the page filters that file in the browser.

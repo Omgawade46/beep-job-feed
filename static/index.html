@@ -50,10 +50,19 @@
     const status = document.getElementById("status");
     const form = document.getElementById("filters");
 
+    const CITY_ALIASES = {
+      bangalore: "Bengaluru",
+      gurgaon: "Gurugram",
+      delhi: "New Delhi",
+      "navi mumbai": "Mumbai"
+    };
+
     let timer = null;
     let controller = null;
     let citiesReady = false;
     let cityRequest = null;
+    let source = "auto";
+    let allJobs = null;
 
     form.addEventListener("submit", (event) => {
       event.preventDefault();
@@ -97,10 +106,85 @@
       return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
     }
 
+    function titleCase(value) {
+      return value.replace(/[A-Za-z0-9]+/g, (word) => word.charAt(0).toUpperCase() + word.slice(1));
+    }
+
+    function normalizeCity(city) {
+      const key = String(city || "").trim().toLowerCase();
+      return CITY_ALIASES[key] || titleCase(key);
+    }
+
+    function minYears(experience) {
+      const text = String(experience || "").toLowerCase();
+      if (text.includes("fresher") || text.includes("intern")) return 0;
+      const nums = text.match(/\d+/g);
+      if (!nums) return null;
+      return Math.min(...nums.map(Number));
+    }
+
+    function isFresher(job) {
+      const years = minYears(job.experience);
+      return years !== null && years <= 1;
+    }
+
+    function searchJobs(jobs, city, q) {
+      const seen = new Set();
+      let rows = [];
+      for (const job of jobs) {
+        const key = JSON.stringify([
+          String(job.company || "").trim().toLowerCase(),
+          String(job.title || "").trim().toLowerCase(),
+          normalizeCity(job.city).toLowerCase()
+        ]);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (!isFresher(job)) continue;
+        rows.push({ ...job, city: normalizeCity(job.city) });
+      }
+      if (city) {
+        const want = normalizeCity(city).toLowerCase();
+        rows = rows.filter((job) => job.city.toLowerCase() === want);
+      }
+      if (q) {
+        const needle = q.toLowerCase();
+        rows = rows.filter((job) => job.title.toLowerCase().includes(needle));
+      }
+      rows.sort((a, b) => String(b.posted_on || "").localeCompare(String(a.posted_on || "")));
+      return rows;
+    }
+
+    async function fetchFeed(city, q, signal) {
+      if (source !== "file") {
+        const params = new URLSearchParams();
+        if (city) params.set("city", city);
+        if (q) params.set("q", q);
+        const query = params.toString();
+        try {
+          const response = await fetch("/jobs" + (query ? "?" + query : ""), { signal });
+          if (response.ok) {
+            const body = await response.json();
+            if (Array.isArray(body)) {
+              source = "api";
+              return body;
+            }
+          }
+        } catch (err) {
+          if (err.name === "AbortError") throw err;
+        }
+        source = "file";
+      }
+      if (!allJobs) {
+        const file = await fetch("/jobs.json", { signal });
+        if (!file.ok) throw new Error("Feed failed");
+        allJobs = await file.json();
+      }
+      return searchJobs(allJobs, city, q);
+    }
+
     function ensureCities() {
       if (citiesReady || cityRequest) return;
-      cityRequest = fetch("/jobs")
-        .then((response) => response.json())
+      cityRequest = fetchFeed("", "")
         .then((jobs) => fillCities(jobs))
         .catch(() => { cityRequest = null; });
     }
@@ -143,17 +227,11 @@
     async function loadJobs() {
       if (controller) controller.abort();
       controller = new AbortController();
-      const params = new URLSearchParams();
       const city = citySelect.value.trim();
       const q = qInput.value.trim();
-      if (city) params.set("city", city);
-      if (q) params.set("q", q);
-      const query = params.toString();
       status.textContent = "Updating…";
       try {
-        const response = await fetch("/jobs" + (query ? "?" + query : ""), { signal: controller.signal });
-        if (!response.ok) throw new Error("Feed failed");
-        const jobs = await response.json();
+        const jobs = await fetchFeed(city, q, controller.signal);
         // The dropdown comes from the full fresher list. A city filter must not
         // replace it with only that city.
         if (!city && !q) fillCities(jobs);
@@ -163,7 +241,7 @@
         status.textContent = jobs.length + " " + noun;
       } catch (err) {
         if (err.name === "AbortError") return;
-        status.textContent = "Could not load jobs. Is the API running?";
+        status.textContent = "Could not load jobs.";
         list.innerHTML = "";
       }
     }
