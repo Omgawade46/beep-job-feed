@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Fresher jobs</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+</head>
+<body class="bg-slate-100 text-slate-900 antialiased">
+  <header class="sticky top-0 z-10 border-b border-slate-200 bg-white/95 backdrop-blur">
+    <div class="mx-auto max-w-lg px-4 py-4">
+      <h1 class="text-xl font-semibold tracking-tight">Fresher jobs</h1>
+      <p class="mt-0.5 text-sm text-slate-500">Roles that accept 0–1 years, newest first.</p>
+      <form class="mt-4 space-y-3" id="filters" action="/" method="get">
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-slate-700">Search role</span>
+          <input
+            id="q"
+            name="q"
+            type="search"
+            enterkeyhint="search"
+            placeholder="Try analyst, intern, designer"
+            autocomplete="off"
+            class="h-12 w-full rounded-xl border border-slate-300 bg-white px-3 text-base outline-none ring-indigo-500 focus:ring-2"
+          />
+        </label>
+        <label class="block">
+          <span class="mb-1 block text-sm font-medium text-slate-700">City</span>
+          <select
+            id="city"
+            name="city"
+            class="h-12 w-full rounded-xl border border-slate-300 bg-white px-3 text-base outline-none ring-indigo-500 focus:ring-2"
+          >
+            <option value="">All cities</option>
+          </select>
+        </label>
+      </form>
+      <p id="status" class="mt-3 text-sm text-slate-500" aria-live="polite">Loading…</p>
+    </div>
+  </header>
+
+  <main class="mx-auto max-w-lg px-4 py-4">
+    <ul id="list" class="space-y-3"></ul>
+  </main>
+
+  <script>
+    const qInput = document.getElementById("q");
+    const citySelect = document.getElementById("city");
+    const list = document.getElementById("list");
+    const status = document.getElementById("status");
+    const form = document.getElementById("filters");
+
+    let timer = null;
+    let controller = null;
+    let citiesReady = false;
+    let cityRequest = null;
+
+    form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      clearTimeout(timer);
+      loadJobs();
+    });
+
+    qInput.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(loadJobs, 250);
+    });
+
+    citySelect.addEventListener("change", () => {
+      clearTimeout(timer);
+      loadJobs();
+    });
+
+    function esc(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;",
+        "<": "&lt;",
+        ">": "&gt;",
+        '"': "&quot;",
+        "'": "&#39;"
+      }[ch]));
+    }
+
+    function safeUrl(url) {
+      try {
+        const parsed = new URL(url);
+        if (parsed.protocol === "http:" || parsed.protocol === "https:") return parsed.href;
+      } catch (err) {
+        /* leave the card without a link */
+      }
+      return "";
+    }
+
+    function formatDate(iso) {
+      const date = new Date(iso + "T00:00:00");
+      if (Number.isNaN(date.getTime())) return iso || "";
+      return date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+    }
+
+    function ensureCities() {
+      if (citiesReady || cityRequest) return;
+      cityRequest = fetch("/jobs")
+        .then((response) => response.json())
+        .then((jobs) => fillCities(jobs))
+        .catch(() => { cityRequest = null; });
+    }
+
+    function fillCities(jobs) {
+      if (citiesReady) return;
+      const names = [...new Set(jobs.map((job) => job.city).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+      for (const name of names) {
+        const option = document.createElement("option");
+        option.value = name;
+        option.textContent = name;
+        citySelect.appendChild(option);
+      }
+      citiesReady = true;
+    }
+
+    function render(jobs) {
+      if (!jobs.length) {
+        list.innerHTML = '<li class="rounded-2xl bg-white px-4 py-8 text-center text-sm text-slate-500">No roles match that search.</li>';
+        return;
+      }
+      list.innerHTML = jobs.map((job) => {
+        const href = safeUrl(job.url);
+        const link = href
+          ? `<a class="mt-3 inline-flex h-11 items-center text-sm font-medium text-indigo-600" href="${esc(href)}" target="_blank" rel="noopener noreferrer">View role</a>`
+          : "";
+        return `<li class="rounded-2xl border border-slate-200 bg-white px-4 py-4 shadow-sm">
+          <p class="text-xs font-medium uppercase tracking-wide text-slate-500">${esc(job.company)}</p>
+          <h2 class="mt-1 text-lg font-semibold leading-snug">${esc(job.title)}</h2>
+          <p class="mt-2 flex flex-wrap gap-2 text-sm text-slate-600">
+            <span class="rounded-full bg-slate-100 px-2.5 py-1">${esc(job.city)}</span>
+            <span class="rounded-full bg-slate-100 px-2.5 py-1">${esc(job.experience)}</span>
+          </p>
+          <p class="mt-2 text-sm text-slate-500">${esc(formatDate(job.posted_on))}</p>
+          ${link}
+        </li>`;
+      }).join("");
+    }
+
+    async function loadJobs() {
+      if (controller) controller.abort();
+      controller = new AbortController();
+      const params = new URLSearchParams();
+      const city = citySelect.value.trim();
+      const q = qInput.value.trim();
+      if (city) params.set("city", city);
+      if (q) params.set("q", q);
+      const query = params.toString();
+      status.textContent = "Updating…";
+      try {
+        const response = await fetch("/jobs" + (query ? "?" + query : ""), { signal: controller.signal });
+        if (!response.ok) throw new Error("Feed failed");
+        const jobs = await response.json();
+        // The dropdown comes from the full fresher list. A city filter must not
+        // replace it with only that city.
+        if (!city && !q) fillCities(jobs);
+        else if (!citiesReady) ensureCities();
+        render(jobs);
+        const noun = jobs.length === 1 ? "role" : "roles";
+        status.textContent = jobs.length + " " + noun;
+      } catch (err) {
+        if (err.name === "AbortError") return;
+        status.textContent = "Could not load jobs. Is the API running?";
+        list.innerHTML = "";
+      }
+    }
+
+    loadJobs();
+  </script>
+</body>
+</html>
